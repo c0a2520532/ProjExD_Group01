@@ -211,6 +211,55 @@ class Beam(pg.sprite.Sprite):
             self.kill()
 
 
+class GigaBeam(pg.sprite.Sprite):
+    """
+    こうかとんの向きに放つ極太ビームに関するクラス
+    """
+    # レベル: (太さ, 持続フレーム, クールタイム[フレーム])
+    levels = {
+        1: (60, 30, 500),
+        2: (90, 40, 450),
+        3: (130, 50, 400),
+        4: (180, 60, 350),
+        5: (250, 75, 300),
+    }
+
+    def __init__(self, bird: Bird, level: int):
+        """
+        引数1 bird：ビームを放つこうかとん
+        引数2 level：ビームのレベル（1〜5）
+        """
+        super().__init__()
+        self.bird = bird
+        self.width, self.life, _ = __class__.levels[level]
+        self.length = int(math.hypot(WIDTH, HEIGHT))  # 画面の端まで届く長さ
+        self.base = pg.Surface((self.length, self.width), pg.SRCALPHA)
+        # 外側，中間，芯の順に重ねて描く
+        for color, rate in [((0, 150, 255), 1.0), ((120, 220, 255), 0.7), ((255, 255, 255), 0.4)]:
+            h = int(self.width * rate)
+            pg.draw.rect(self.base, color, (0, (self.width-h)//2, self.length, h), border_radius=h//2)
+        self.dire = None
+        self.update()
+
+    def update(self):
+        """
+        こうかとんの位置と向きに追従し，持続時間が過ぎたら消える
+        """
+        vx, vy = self.bird.dire
+        if self.dire != self.bird.dire:  # 向きが変わったときだけ回転し直す
+            self.dire = self.bird.dire
+            angle = math.degrees(math.atan2(-vy, vx))
+            self.image = pg.transform.rotate(self.base, angle)
+            self.mask = pg.mask.from_surface(self.image)  # 斜めでも正確に当たり判定
+        norm = math.hypot(vx, vy)
+        dist = 30 + self.length/2  # こうかとんの中心からビームの中心までの距離
+        x, y = self.bird.rect.center
+        self.rect = self.image.get_rect(center=(x + vx/norm*dist, y + vy/norm*dist))
+        self.life -= 1
+        if self.life < 0:
+            self.kill()
+
+
 class Explosion(pg.sprite.Sprite):
     """
     爆発に関するクラス
@@ -395,7 +444,7 @@ class LevelUp:
     upgrade_info = [
         ("rapid", "連射強化", "ビームの連射速度が上がる"),
         ("multi", "ビーム追加", "一度に撃てるビームが増える"),
-        ("power", "ビーム強化", "ビームが大きく・強くなる"),
+        ("power", "ビーム強化", "Gキーで放つビームが大きく・強くなる"),
         ("speed", "移動速度", "こうかとんの移動が速くなる"),
         ("life", "ライフ強化", "ライフが回復・増加する"),
         ("guard", "防御強化", "爆弾から身を守る"),
@@ -507,8 +556,10 @@ def main():
     bird = Bird(3, (WIDTH//2, HEIGHT//2))
     bombs = pg.sprite.Group()
     beams = pg.sprite.Group()
+    gbeams = pg.sprite.Group()
     exps = pg.sprite.Group()
     emys = pg.sprite.Group()
+    giga_ready = 0  # 次にギガビームを打てる時刻
 
     tmr = 0
     spawn_timer = 0  # 次の敵機出現までの経過フレーム数
@@ -533,6 +584,11 @@ def main():
                 return 0
             if event.type == pg.KEYDOWN and event.key == pg.K_SPACE:
                 beams.add(Beam(bird))
+            if event.type == pg.KEYDOWN and event.key == pg.K_g and giga_ready <= tmr:
+                level = levelup.get_level("power")
+                if level > 0:  # 未取得なら撃てない
+                    gbeams.add(GigaBeam(bird, level))
+                    giga_ready = tmr + GigaBeam.levels[level][2]
         screen.blit(bg_img, [0, 0])
 
         # スコアに応じた間隔・数で，画面の端から敵機を出現させる
@@ -558,6 +614,16 @@ def main():
             exps.add(Explosion(bomb, 50))  # 爆発エフェクト
             score.value += 1  # 1点アップ
 
+        # ギガビームは貫通するため，当たっても消さない
+        for emy in pg.sprite.groupcollide(emys, gbeams, True, False, pg.sprite.collide_mask).keys():
+            exps.add(Explosion(emy, 100))  # 爆発エフェクト
+            score.value += 10  # 10点アップ
+            bird.change_img(6, screen)  # こうかとん喜びエフェクト
+
+        for bomb in pg.sprite.groupcollide(bombs, gbeams, True, False, pg.sprite.collide_mask).keys():
+            exps.add(Explosion(bomb, 50))  # 爆発エフェクト
+            score.value += 1  # 1点アップ
+
         for bomb in pg.sprite.spritecollide(bird, bombs, True):  # こうかとんと衝突した爆弾リスト
             exps.add(Explosion(bomb, 50))  # 爆発エフェクト
             life.num -= 1  # 残機を1減らす
@@ -570,6 +636,8 @@ def main():
                 return
 
         bird.update(key_lst, screen)
+        gbeams.update()
+        gbeams.draw(screen)
         beams.update()
         beams.draw(screen)
         emys.update()
